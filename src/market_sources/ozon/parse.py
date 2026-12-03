@@ -10,7 +10,7 @@ Widget lookups match on the widget NAME (the part before the first "-" in a
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from market_sources.base import RawOffer, RawProduct, RawReview
 
@@ -199,6 +199,80 @@ def parse_offer(page: dict, product_id: str) -> RawOffer | None:
     )
 
 
+# The delivery way's date line in ``webDelivery`` (seen live 2026-12-03): "Завтра, 4 декабря",
+# "Сегодня", "7 декабря", "2–5 января". A range counts by its first day.
+_MONTHS = (
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+_DAY_MONTH_RE = re.compile(r"(\d{1,2})(?:\s*[–-]\s*\d{1,2})?\s+(" + "|".join(_MONTHS) + ")", re.I)
+_RELATIVE_DAYS = (("послезавтра", 2), ("завтра", 1), ("сегодня", 0))  # longest word first
+
+
+def delivery_widget(page: dict) -> tuple[str, str] | None:
+    """``(stateId, asyncData)`` of the PDP's ``webDelivery`` widget, found in the layout.
+
+    Its ``widgetStates`` entry is empty: the page fills it with a POST of ``asyncData``
+    (``asyncType: onPageLoad``), which ``OzonBrowser.post_json`` repeats.
+    """
+    stack: list = [page.get("layout") or []]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            if node.get("component") == "webDelivery" and node.get("asyncData"):
+                return str(node.get("stateId")), str(node["asyncData"])
+            stack.extend(node.values())
+    return None
+
+
+def _date_of(text: str, today: date) -> date | None:
+    """The calendar date a delivery line names; a day already past this year is next year's."""
+    match = _DAY_MONTH_RE.search(text)
+    if match:
+        month = _MONTHS.index(match.group(2).lower()) + 1
+        try:
+            day = date(today.year, month, int(match.group(1)))
+        except ValueError:
+            return None
+        return day if day >= today else day.replace(year=today.year + 1)
+    lowered = text.lower()
+    for word, days in _RELATIVE_DAYS:
+        if word in lowered:
+            return today + timedelta(days=days)
+    return None
+
+
+def parse_delivery(state: dict, today: date) -> tuple[str | None, str | None]:
+    """``(date line, ISO date)`` of the earliest delivery way in a ``webDelivery`` state.
+
+    ``(None, None)`` when no way names a date. ``today`` is Almaty's (``almaty_today``).
+    """
+    best: tuple[date, str] | None = None
+    for section in state.get("sections") or []:
+        if section.get("type") in ("addressSelect", "separator"):
+            continue
+        texts = [
+            n.get("content") for n in section.get("descriptionRs") or [] if n.get("type") == "text"
+        ]
+        for text in texts[1:]:  # the first line names the way ("Курьером Ozon")
+            day = _date_of(str(text), today)
+            if day and (best is None or day < best[0]):
+                best = (day, str(text))
+    return (best[1], best[0].isoformat()) if best else (None, None)
+
+
 def parse_specs(page: dict) -> dict[str, str]:
     """Parse ``webShortCharacteristics`` into a flat ``{name: value}`` dict."""
     widget = _widget(page, "webShortCharacteristics") or {}
@@ -273,6 +347,8 @@ def _parse_review(review: dict, product_id: str) -> RawReview:
 
 __all__ = [
     "SOURCE",
+    "delivery_widget",
+    "parse_delivery",
     "parse_offer",
     "parse_reviews",
     "parse_search",

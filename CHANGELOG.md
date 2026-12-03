@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `OzonSource(delivery=True)`: `offers` reads the delivery date from the product page's `webDelivery` widget (`delivery` = the date line, `delivery_date` = ISO date) with one in-page POST per product in stock (`OzonBrowser.post_json`). Off by default, so a search makes no extra requests.
+
 ## [0.7.0] - 2026-11-11
 
 ### Added

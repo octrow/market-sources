@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 from fakes import FakePage, PageFactory
 
 from market_sources.ozon.browser import BASE_URL, CHALLENGE_WAIT_MS, OzonBrowser, OzonError
 from market_sources.ozon.parse import (
+    delivery_widget,
+    parse_delivery,
     parse_offer,
     parse_reviews,
     parse_search,
@@ -453,3 +456,176 @@ def test_an_empty_photo_list_means_no_photos_and_absent_keys_stay_unknown():
         None,
         None,
     )
+
+
+# ------------------------------------------------------------ delivery (webDelivery)
+
+
+def delivery_section(method: str, when: str) -> dict:
+    """One delivery way as the ``webDelivery`` async state carries it (seen live 2026-12-03)."""
+    return {
+        "descriptionRs": [
+            {"type": "text", "content": method},
+            {"type": "newLine"},
+            {"type": "text", "content": when},
+        ]
+    }
+
+
+ADDRESS = {
+    "type": "addressSelect",
+    "descriptionRs": [{"type": "text", "content": "Алматы, Казахстан"}],
+}
+TODAY = date(2026, 12, 3)
+
+
+@pytest.mark.parametrize(
+    ("when", "expected"),
+    [
+        ("Завтра, 4 декабря", "2026-12-04"),
+        ("Сегодня", "2026-12-03"),
+        ("Завтра", "2026-12-04"),
+        ("Послезавтра", "2026-12-05"),
+        ("7 декабря", "2026-12-07"),
+        ("2–5 января", "2027-01-02"),  # past this year's date → next year
+        ("Скоро", None),
+    ],
+)
+def test_delivery_reads_the_date_of_a_delivery_way(when, expected):
+    state = {"sections": [ADDRESS, {"type": "separator"}, delivery_section("Курьером Ozon", when)]}
+    assert parse_delivery(state, TODAY) == ((when, expected) if expected else (None, None))
+
+
+def test_delivery_takes_the_earliest_way():
+    state = {
+        "sections": [
+            delivery_section("Курьером Ozon", "10 декабря"),
+            delivery_section("Пункты выдачи и постаматы", "Завтра, 4 декабря"),
+        ]
+    }
+    assert parse_delivery(state, TODAY) == ("Завтра, 4 декабря", "2026-12-04")
+
+
+def test_delivery_is_unknown_without_sections():
+    assert parse_delivery({}, TODAY) == (None, None)
+
+
+def test_the_delivery_widget_is_found_in_the_layout():
+    page = {
+        "layout": [
+            {
+                "component": "container",
+                "placeholders": [
+                    {
+                        "widgets": [
+                            {
+                                "component": "webDelivery",
+                                "stateId": "webDelivery-1-default-1",
+                                "asyncData": "eyJ9",
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    assert delivery_widget(page) == ("webDelivery-1-default-1", "eyJ9")
+    assert delivery_widget({"layout": []}) is None
+    assert delivery_widget({}) is None
+
+
+class DeliveryBrowser(StubBrowser):
+    def __init__(self, payload: dict, state: dict) -> None:
+        super().__init__(payload)
+        self.state = state
+        self.posts: list[tuple[str, dict]] = []
+
+    async def post_json(self, path, payload):
+        self.posts.append((path, payload))
+        return {"state": self.state}
+
+
+def pdp_with_delivery() -> dict:
+    return {
+        **page_with(webPrice={"price": "4 990 ₸"}),
+        "layout": [{"component": "webDelivery", "stateId": "webDelivery-9", "asyncData": "AD"}],
+    }
+
+
+async def test_offers_with_delivery_ask_the_widget_for_the_date(monkeypatch):
+    monkeypatch.setattr("market_sources.ozon.source.almaty_today", lambda: TODAY)
+    stub = DeliveryBrowser(
+        pdp_with_delivery(), {"sections": [delivery_section("Курьером", "Завтра")]}
+    )
+    [offer] = await OzonSource(browser=stub, delivery=True).offers("42")
+    assert (offer.delivery, offer.delivery_date) == ("Завтра", "2026-12-04")
+    assert stub.posts == [
+        ("/api/composer-api.bx/widget/json/v2?widgetStateId=webDelivery-9", {"asyncData": "AD"})
+    ]
+
+
+async def test_an_offer_off_sale_does_not_ask_its_delivery():
+    page = pdp_with_delivery()
+    page["widgetStates"] = page_with(webPrice={"price": "4 990 ₸", "isAvailable": False})[
+        "widgetStates"
+    ]
+    stub = DeliveryBrowser(page, {})
+    [offer] = await OzonSource(browser=stub, delivery=True).offers("42")
+    assert (offer.in_stock, stub.posts) == (False, [])
+
+
+async def test_a_failed_delivery_request_keeps_the_offer_without_a_date():
+    class Refusing(DeliveryBrowser):
+        async def post_json(self, path, payload):
+            raise OzonError("in-page POST failed")
+
+    [offer] = await OzonSource(browser=Refusing(pdp_with_delivery(), {}), delivery=True).offers("4")
+    assert (offer.price, offer.delivery_date) == (4990.0, None)
+
+
+async def test_offers_without_delivery_make_no_extra_request():
+    stub = DeliveryBrowser(pdp_with_delivery(), {})
+    [offer] = await OzonSource(browser=stub).offers("42")
+    assert offer.delivery_date is None
+    assert stub.posts == []
+
+
+class PostPage:
+    """A page whose in-page fetch answers ``answer`` (status, body)."""
+
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.calls: list = []
+
+    async def evaluate(self, _script, args):
+        self.calls.append(args)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+async def ready_browser(answer) -> tuple[OzonBrowser, PostPage]:
+    browser = OzonBrowser(base_url=BASE_URL)
+    page = PostPage(answer)
+
+    async def ready():
+        browser._page = page
+
+    browser._ensure_ready = ready
+    return browser, page
+
+
+async def test_post_json_posts_from_inside_the_page_and_decodes_the_answer():
+    browser, page = await ready_browser([200, '{"state": {}}'])
+    assert await browser.post_json("/api/x", {"a": 1}) == {"state": {}}
+    assert page.calls == [["/api/x", '{"a": 1}', browser.nav_timeout_ms]]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [[0, "TypeError: Failed to fetch"], [500, ""], [200, "<html>"], RuntimeError("Target closed")],
+)
+async def test_post_json_raises_when_the_post_fails(answer):
+    browser, _ = await ready_browser(answer)
+    with pytest.raises(OzonError):
+        await browser.post_json("/api/x", {})

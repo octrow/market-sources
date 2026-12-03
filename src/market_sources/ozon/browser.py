@@ -37,6 +37,17 @@ DEFAULT_STATE_PATH = Path.home() / ".config" / "market_sources" / "ozon_state.js
 CHALLENGE_WAIT_MS = 15000  # let the JS challenge set cookies on first home load
 
 # Only challenge-page phrases: a bare "доступ" also matches "Доступные цены…".
+# In-page POST: [status, body]; status 0 when fetch itself throws.
+_POST_JS = """async ([path, body, timeoutMs]) => {
+  try {
+    const r = await fetch(path, {
+      method: 'POST', body, headers: {'content-type': 'application/json'},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return [r.status, await r.text()];
+  } catch (e) { return [0, String(e)]; }
+}"""
+
 _ANTIBOT_RE = re.compile(r"antibot|доступ\w* ограничен|ограничен\w* доступ|нет доступа", re.I)
 
 
@@ -105,10 +116,35 @@ class OzonBrowser(BrowserSession):
     async def fetch_json(self, path: str, retries: int = 1) -> dict:
         """Fetch a composer-api page for ``path`` and return the decoded JSON."""
         text = await self.fetch_text(self.composer_url(path), retries=retries)
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError as exc:  # an HTML challenge/error page, not JSON
-            raise OzonError(f"composer-api returned non-JSON ({len(text)} chars)") from exc
+        return _decode(text)
+
+    async def post_json(self, path: str, payload: dict) -> dict:
+        """POST ``payload`` as JSON to a same-origin API ``path`` from inside the page.
+
+        This is how the PDP fills an async widget (``webDelivery``). ``path`` stays relative:
+        the page lives on ``ozon.kz`` while ``base`` may be ``www.ozon.kz``, and the
+        cross-origin fetch fails ("Failed to fetch"), as does ``page.request`` (405).
+        """
+        async with self._lock:
+            self._reset_idle()
+            await self._ensure_ready()
+            args = [path, json.dumps(payload), self.nav_timeout_ms]
+            try:
+                status, text = await self._page.evaluate(_POST_JS, args)
+            except Exception as err:  # noqa: BLE001 — a closed page or crashed browser
+                raise OzonError(f"in-page POST to {path} failed: {err}") from err
+        if status == 0:
+            raise OzonError(f"in-page POST to {path} failed: {text}")
+        if status != 200:
+            raise self._classify(status, path)
+        return _decode(text)
+
+
+def _decode(text: str) -> dict:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:  # an HTML challenge/error page, not JSON
+        raise OzonError(f"composer-api returned non-JSON ({len(text)} chars)") from exc
 
 
 __all__ = [
