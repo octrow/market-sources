@@ -305,7 +305,10 @@ class PoliteClient:
                     self.cooldown_s,
                 )
                 await self._sleep(self.cooldown_s)
-                self._cooldown_spent = True  # only after the pause: a cancel keeps it for waiters
+                # Spent only if the streak survived the sleep: a non-block answer that
+                # landed meanwhile already re-armed it. A cancel skips this line, so the
+                # next waiter still pauses.
+                self._cooldown_spent = self._blocked_streak >= self.cooldown_after
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         """``GET url`` through :meth:`request`."""

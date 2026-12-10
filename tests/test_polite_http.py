@@ -474,3 +474,49 @@ async def test_a_non_block_answer_rearms_the_cooldown():
         except httpx.HTTPStatusError:
             pass
     assert sleep.calls == [polite_http.COOLDOWN_S, polite_http.COOLDOWN_S]
+
+
+async def test_a_200_landing_during_the_pause_rearms_the_cooldown():
+    n = polite_http.COOLDOWN_AFTER_BLOCKS
+    gate = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/slow"):
+            await gate.wait()
+            return httpx.Response(200, json={})
+        return httpx.Response(403)
+
+    slow_task: asyncio.Task | None = None
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if delay == polite_http.COOLDOWN_S and len(sleeps) == 1:
+            gate.set()  # the in-flight 200 lands while the pause is being slept
+            assert slow_task is not None
+            await slow_task
+
+    client = PoliteClient(
+        transport=httpx.MockTransport(handler),
+        sleep=sleep,
+        rng=LowRng(),
+        max_concurrency=2,
+        max_retries=0,
+        min_delay_s=0.0,
+        max_delay_s=0.0,
+    )
+    slow_task = asyncio.create_task(client.get(URL + "/slow"))
+    await asyncio.sleep(0)
+
+    async def blocked() -> None:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get(URL)
+
+    for _ in range(n):
+        await blocked()
+    await blocked()  # starts the first pause; the 200 lands during it
+    assert sleeps == [polite_http.COOLDOWN_S]
+    for _ in range(n - 1):
+        await blocked()
+    await blocked()
+    assert sleeps == [polite_http.COOLDOWN_S, polite_http.COOLDOWN_S]
