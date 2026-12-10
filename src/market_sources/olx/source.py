@@ -9,6 +9,7 @@ from market_sources.cities import olx_city_id, olx_region_id, resolve_city
 from market_sources.lru import LRUDict
 from market_sources.olx.client import DEFAULT_CITY_ID, DEFAULT_LIMIT, PRICE_ASC, OlxClient
 from market_sources.olx.parse import parse_offer, parse_search, parse_specs
+from market_sources.polite_http import PoliteClient
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +264,14 @@ class OlxSource:
         proxy = getattr(getattr(self._client, "http", None), "proxy", None)
         return proxy if proxy is not None else self._proxy
 
+    def _shared_http(self) -> PoliteClient | None:
+        """The default client's ``PoliteClient``, so all cities share one concurrency limit.
+
+        ``None`` (extra client builds its own) when the default client is a stand-in.
+        """
+        http = getattr(self._client, "http", None)
+        return http if isinstance(http, PoliteClient) else None
+
     def _client_for_region(self, city: str | None) -> OlxClientLike:
         """A client for the region of ``city`` (default: the default client's city)."""
         region = olx_region_id(resolve_city(city, olx_city_id) or self._client.city_id)
@@ -271,7 +280,9 @@ class OlxSource:
         key = f"region:{region}"
         if key not in self._city_clients:
             proxy = self._extra_proxy()
-            self._city_clients[key] = OlxClient(region_id=region, proxy=proxy)
+            self._city_clients[key] = OlxClient(
+                region_id=region, proxy=proxy, http=self._shared_http()
+            )
         return self._city_clients[key]
 
     def _client_for_city(self, city: str | None) -> OlxClientLike:
@@ -281,7 +292,9 @@ class OlxSource:
             return self._client
         if city not in self._city_clients:
             proxy = self._extra_proxy()
-            self._city_clients[city] = OlxClient(city_id=city, proxy=proxy)
+            self._city_clients[city] = OlxClient(
+                city_id=city, proxy=proxy, http=self._shared_http()
+            )
         return self._city_clients[city]
 
 

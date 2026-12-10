@@ -420,3 +420,17 @@ def test_a_city_name_resolves_to_its_olx_id():
     source = OlxSource(client=StubOlxClient())
     assert source._client_for_city("Алматы") is source._client
     assert source._client_for_city("Шымкент").city_id == "47"
+
+
+# ------------------------------------------------------------ shared PoliteClient
+
+
+async def test_cities_and_regions_share_one_polite_client():
+    http = PoliteClient(transport=ScriptedTransport(), sleep=RecordingSleep(), rng=LowRng())
+    source = OlxSource(client=OlxClient(http=http))
+    city = source._client_for_city("Шымкент")
+    region = source._client_for_region("Шымкент")
+    assert city is not source._client
+    assert city.http is http
+    assert region.http is http
+    await source.aclose()

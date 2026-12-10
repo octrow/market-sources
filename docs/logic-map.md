@@ -60,7 +60,7 @@ All sources take an optional injected client (or browser) and build their own wh
 | Entry | City default | Proxy | Notes |
 |---|---|---|---|
 | `KaspiSource(client=None, proxy=None)` | Almaty `750000000` | `proxy` arg, else `$KASPI_PROXY` (read in `KaspiClient`) | extra cities get their own `KaspiClient` |
-| `OlxSource(client=None, proxy=None)` | Almaty city_id `1` | `proxy` arg only; no env var | extra cities and regions get their own `OlxClient` |
+| `OlxSource(client=None, proxy=None)` | Almaty city_id `1` | `proxy` arg only; no env var | extra cities and regions get their own `OlxClient` that shares the default client's `PoliteClient` (one concurrency limit) |
 | `OzonSource(browser=None, base_url=None, delivery=False)` | none | none | `delivery=True`: `offers` reads the delivery date too (step 8); host `base_url`, else `$OZON_BASE_URL`, else `https://www.ozon.kz`; saved session from `$OZON_STATE_PATH` or `~/.config/market_sources/ozon_state.json`, used only if the file exists at construction |
 | `KimovilSource(client=None, proxy=None)` | none | `proxy` arg only | not a `ProductSource` |
 | `WbSource(browser=None)` | the browser's region | none | connects lazily on the first search; reviews and specs are empty; `aclose` disconnects without closing the user's Chrome |
@@ -95,7 +95,7 @@ Branches:
 - all digits → passed through as the site's own id, unchecked;
 - known name or alias ("нур-султан" → Астана) → id from the 21-city table;
 - unknown name → `ValueError("unknown city ...")`.
-Same id as the default client's → the default client is reused; any other id → a client cached per city, closed by `aclose`.
+Same id as the default client's → the default client is reused; any other id → a client cached per city (sharing the default client's `PoliteClient`), closed by `aclose`.
 Extra clients copy `client.http.proxy` from the default client. When that is None (no proxy, or an injected client without `http`), they use the source's own `proxy` argument; if that is None too, Kaspi extra clients fall back to `$KASPI_PROXY` and OLX extra clients get no proxy.
 Ozon: `city` is accepted and ignored.
 Fails: fail-closed with `ValueError` before any request.

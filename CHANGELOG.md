@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `PoliteClient`: the concurrency slot is held only while a request is on the wire, not during retry pauses; after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client pauses 60 s (`COOLDOWN_S`) before the next request. New optional args `cooldown_after` (0 disables) and `cooldown_s`.
+- `OlxSource`: extra cities and regions share the default client's `PoliteClient`, so one concurrency limit covers all of them instead of one per city.
 
 ### Added
 
