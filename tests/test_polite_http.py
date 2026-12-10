@@ -342,3 +342,55 @@ def test_parse_retry_after_http_date_uses_the_injected_now():
     now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
     header = "Thu, 01 Jan 2026 12:00:30 GMT"
     assert parse_retry_after(header, now=now) == 30.0
+
+
+# ------------------------------------------------------- slot and block cooldown
+
+
+async def test_the_concurrency_slot_is_free_during_a_retry_pause():
+    client, _, _ = make_client(
+        [httpx.Response(503), httpx.Response(200, json={})],
+        max_concurrency=1,
+        min_delay_s=0.0,
+        max_delay_s=0.0,
+    )
+    locked_during_sleep: list[bool] = []
+
+    async def sleep(_delay: float) -> None:
+        locked_during_sleep.append(client._semaphore.locked())
+
+    client._sleep = sleep
+    await client.get(URL)
+    assert locked_during_sleep == [False]
+
+
+async def test_cooldown_after_n_consecutive_blocks_then_resets():
+    n = polite_http.COOLDOWN_AFTER_BLOCKS
+    client, transport, sleep = make_client(
+        [httpx.Response(403)] * n + [httpx.Response(200, json={})],
+        max_retries=0,
+        min_delay_s=0.0,
+        max_delay_s=0.0,
+    )
+    for _ in range(n):
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get(URL)
+    assert sleep.calls == []  # the pause comes before the *next* request
+    await client.get(URL)
+    assert sleep.calls == [polite_http.COOLDOWN_S]
+    await client.get(URL)
+    assert sleep.calls == [polite_http.COOLDOWN_S]  # streak was reset, no second pause
+    assert len(transport.requests) == n + 2
+
+
+async def test_a_success_breaks_the_block_streak():
+    n = polite_http.COOLDOWN_AFTER_BLOCKS
+    script = [httpx.Response(429)] * (n - 1) + [httpx.Response(200, json={})]
+    script += [httpx.Response(429)] * (n - 1) + [httpx.Response(200, json={})]
+    client, _, sleep = make_client(script, max_retries=0, min_delay_s=0.0, max_delay_s=0.0)
+    for _ in range(2 * n):
+        try:
+            await client.get(URL)
+        except httpx.HTTPStatusError:
+            pass
+    assert sleep.calls == []

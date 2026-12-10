@@ -125,8 +125,9 @@ Module: `kaspi/client`, `kaspi/source`, `olx/client`, `olx/source`, `ozon/source
 
 Decides: how the bytes leave the process.
 HTTP sources (`PoliteClient.request`):
-- one semaphore slot (default 2) held for the whole logical request, including backoff sleeps;
+- one semaphore slot (default 2) held only while an attempt is on the wire (and during the first-attempt pause), not during backoff sleeps;
 - one jittered pause (0.5-1.5 s; Kimovil 1.0-2.5 s) before the first attempt only;
+- after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client sleeps 60 s (`COOLDOWN_S`) before the next attempt; any other answer resets the count;
 - timeout 10 s (OLX 15 s, Kimovil 20 s); with `ImpersonateTransport` the proxy goes to curl_cffi, httpx's own proxy is not set;
 - headers: Chrome UA, `accept`, `accept-language: ru-RU`, per-call headers layered over them; Kaspi adds `x-requested-with`, `referer` (search page or product page), `x-ks-city`, city cookie; OLX adds none;
 - `ImpersonateTransport` drops `accept-encoding`/`host`/`connection`/`content-length`, sends via curl_cffi with `allow_redirects=False` (httpx follows redirects itself) and rebuilds an httpx response without `content-encoding`.

@@ -52,6 +52,13 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 #: Methods safe to replay without side effects (RFC 9110 idempotency).
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
 
+#: Statuses that mean "the site is blocking us" (403 = WAF, 429 = rate limit).
+BLOCK_STATUSES = frozenset({403, 429})
+#: Consecutive blocking answers after which the client pauses before the next request.
+COOLDOWN_AFTER_BLOCKS = 3
+#: How long that pause lasts, in seconds.
+COOLDOWN_S = 60.0
+
 SleepFn = Callable[[float], Awaitable[None]]
 
 
@@ -109,6 +116,8 @@ class PoliteClient:
         backoff_base_s: float = 1.0,
         backoff_max_s: float = 30.0,
         backoff_jitter: float = 0.25,
+        cooldown_after: int = COOLDOWN_AFTER_BLOCKS,
+        cooldown_s: float = COOLDOWN_S,
         retry_statuses: frozenset[int] | set[int] = RETRY_STATUSES,
         idempotent_methods: frozenset[str] | set[str] = IDEMPOTENT_METHODS,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -135,12 +144,16 @@ class PoliteClient:
         self.backoff_base_s = backoff_base_s
         self.backoff_max_s = backoff_max_s
         self.backoff_jitter = backoff_jitter
+        self.cooldown_after = cooldown_after
+        self.cooldown_s = cooldown_s
         self.retry_statuses = frozenset(retry_statuses)
         self.idempotent_methods = frozenset(m.upper() for m in idempotent_methods)
         self._transport = transport
         self._sleep = sleep
         self._rng = rng or random.Random()
         self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._cooldown_lock = asyncio.Lock()
+        self._blocked_streak = 0
         self._client: httpx.AsyncClient | None = None
 
     # ---------------------------------------------------------------- lifecycle
@@ -226,43 +239,67 @@ class PoliteClient:
         attempts = self.max_retries + 1 if allow_retry else 1
         request_headers = self.merge_headers(headers, referer)
 
-        async with self._semaphore:
-            await self.pace()
-            client = self._ensure_client()
-            for attempt in range(attempts):
-                last = attempt + 1 >= attempts
-                try:
+        client = self._ensure_client()
+        for attempt in range(attempts):
+            last = attempt + 1 >= attempts
+            await self._cooldown_if_blocked()
+            # The slot is held only while the request is on the wire, never during
+            # a backoff or cooldown pause. Pacing (first attempt only) keeps the slot.
+            try:
+                async with self._semaphore:
+                    if attempt == 0:
+                        await self.pace()
                     response = await client.request(method, url, headers=request_headers, **kwargs)
-                except httpx.TransportError as exc:
-                    if last:
-                        raise
-                    delay = self.backoff_delay(attempt)
-                    log.debug(
-                        "polite_http: %s %s transport error (%s); retrying in %.2fs",
-                        method,
-                        url,
-                        exc,
-                        delay,
-                    )
-                    await self._sleep(delay)
-                    continue
-                if response.status_code in self.retry_statuses and not last:
-                    delay = self.backoff_delay(
-                        attempt, parse_retry_after(response.headers.get("retry-after"))
-                    )
-                    log.debug(
-                        "polite_http: %s %s -> HTTP %d; retrying in %.2fs",
-                        method,
-                        url,
-                        response.status_code,
-                        delay,
-                    )
-                    await response.aclose()
-                    await self._sleep(delay)
-                    continue
-                response.raise_for_status()
-                return response
+            except httpx.TransportError as exc:
+                if last:
+                    raise
+                delay = self.backoff_delay(attempt)
+                log.debug(
+                    "polite_http: %s %s transport error (%s); retrying in %.2fs",
+                    method,
+                    url,
+                    exc,
+                    delay,
+                )
+                await self._sleep(delay)
+                continue
+            self._blocked_streak = (
+                self._blocked_streak + 1 if response.status_code in BLOCK_STATUSES else 0
+            )
+            if response.status_code in self.retry_statuses and not last:
+                delay = self.backoff_delay(
+                    attempt, parse_retry_after(response.headers.get("retry-after"))
+                )
+                log.debug(
+                    "polite_http: %s %s -> HTTP %d; retrying in %.2fs",
+                    method,
+                    url,
+                    response.status_code,
+                    delay,
+                )
+                await response.aclose()
+                await self._sleep(delay)
+                continue
+            response.raise_for_status()
+            return response
         raise AssertionError("unreachable")  # loop always returns or raises
+
+    async def _cooldown_if_blocked(self) -> None:
+        """Pause once after ``cooldown_after`` consecutive 403/429 answers.
+
+        Concurrent callers queue on the lock, so one pause covers all of them.
+        """
+        if self.cooldown_after <= 0:
+            return
+        async with self._cooldown_lock:
+            if self._blocked_streak >= self.cooldown_after:
+                log.warning(
+                    "polite_http: %d blocking answers in a row; pausing %.0fs",
+                    self._blocked_streak,
+                    self.cooldown_s,
+                )
+                self._blocked_streak = 0
+                await self._sleep(self.cooldown_s)
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         """``GET url`` through :meth:`request`."""
@@ -285,6 +322,9 @@ __all__ = [
     "DEFAULT_ACCEPT",
     "DEFAULT_ACCEPT_LANGUAGE",
     "DEFAULT_USER_AGENT",
+    "BLOCK_STATUSES",
+    "COOLDOWN_AFTER_BLOCKS",
+    "COOLDOWN_S",
     "IDEMPOTENT_METHODS",
     "RETRY_STATUSES",
     "PoliteClient",

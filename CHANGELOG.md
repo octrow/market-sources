@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `PoliteClient`: the concurrency slot is held only while a request is on the wire, not during retry pauses; after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client pauses 60 s (`COOLDOWN_S`) before the next request. New optional args `cooldown_after` (0 disables) and `cooldown_s`.
+
 ### Added
 
 - `OzonSource(delivery=True)`: `offers` reads the delivery date from the product page's `webDelivery` widget (`delivery` = the date line, `delivery_date` = ISO date) with one in-page POST per product in stock (`OzonBrowser.post_json`). Off by default, so a search makes no extra requests.
