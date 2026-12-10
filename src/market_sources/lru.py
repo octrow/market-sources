@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Generic, TypeVar
-
-K = TypeVar("K")
-V = TypeVar("V")
 
 
-class LRUDict(OrderedDict[K, V], Generic[K, V]):
+class LRUDict[K, V](OrderedDict[K, V]):
     """``OrderedDict`` capped at ``maxsize``; reads and writes mark an entry as fresh."""
 
     def __init__(self, maxsize: int) -> None:
