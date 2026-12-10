@@ -56,7 +56,7 @@ Library-specific ceilings (arithmetic in python3, inputs assumed):
 HTTP ceiling = concurrency 2 / (1.0 s mean delay + 0.5 s latency) = 1.33 req/s
 OLX one 1000-result slice (20 pages @ 50)        = 15 s
 OLX search_all with 10 slices (200 pages)        = 150 s
-Kimovil lookup worst case (5 autocomplete + 1 page, 1.75 s delay + 0.5 s) = 13.5 s (+60 s once if 3 blocks in a row trigger the cooldown)
+Kimovil lookup worst case (5 autocomplete + 1 page, 1.75 s delay + 0.5 s) = 13.5 s (any call can add one 60 s pause when 3 blocks in a row trigger the cooldown; it is once per block streak, not per call)
 OLX _offer_cache, 1000 listings x ~6 KB          = ~6 MB per search (assumed size)
 ```
 
@@ -108,7 +108,7 @@ x10 traffic (20k calls/day):
 
 Failures:
 - Upstream takes 8 s: timeouts 10/15/20 s then 1 retry; the semaphore slot is held only while an attempt is on the wire (logic-map step 4), so a backoff pause no longer stalls the client; 2 hung calls still hold both slots for up to the timeout. Worst case per call ~2 x timeout + delay + backoff, about 50 s for Kimovil.
-- Cooldown, not a full circuit breaker: after 3 consecutive 403/429 answers the client sleeps 60 s before the next request, then tries again. A banned IP still gets one probe a minute from a consumer loop.
+- Cooldown, not a full circuit breaker: after 3 consecutive 403/429 answers the client sleeps 60 s before the next request, once per block streak. After that pause every remaining request is still sent and fails as before, until a non-block answer re-arms the cooldown. So a ban costs one 60 s pause, not one per four requests; a circuit breaker that fails waiting requests unsent would be the next step.
 - Retries: 1 retry, `Retry-After` clamped to 30 s, else 1 s x 2^n with 25% jitter. Sensible for a polite scraper.
 - Browser crash or challenge fail: teardown and one relaunch; navigation timeout (90 s) is not retried.
 - Ozon session expiry: raises `OzonSessionExpired`; recovery is manual (`bootstrap`, headed browser). An `.expired` copy exists, so it has already happened.

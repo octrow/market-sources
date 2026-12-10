@@ -450,3 +450,27 @@ async def test_cooldown_after_zero_never_pauses():
         with pytest.raises(httpx.HTTPStatusError):
             await client.get(URL)
     assert sleep.calls == []
+
+
+async def test_a_banned_client_pauses_once_per_block_streak():
+    client, transport, sleep = make_client(
+        [httpx.Response(403)], max_concurrency=2, max_retries=0, min_delay_s=0.0, max_delay_s=0.0
+    )
+    results = await asyncio.gather(*(client.get(URL) for _ in range(20)), return_exceptions=True)
+    assert sleep.calls == [polite_http.COOLDOWN_S]
+    assert len(results) == 20
+    assert all(isinstance(r, httpx.HTTPStatusError) for r in results)
+    assert len(transport.requests) == 20
+
+
+async def test_a_non_block_answer_rearms_the_cooldown():
+    n = polite_http.COOLDOWN_AFTER_BLOCKS
+    script = [httpx.Response(403)] * (n + 1) + [httpx.Response(200, json={})]
+    script += [httpx.Response(403)] * (n + 1)
+    client, _, sleep = make_client(script, max_retries=0, min_delay_s=0.0, max_delay_s=0.0)
+    for _ in range(len(script)):
+        try:
+            await client.get(URL)
+        except httpx.HTTPStatusError:
+            pass
+    assert sleep.calls == [polite_http.COOLDOWN_S, polite_http.COOLDOWN_S]

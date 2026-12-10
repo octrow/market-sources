@@ -154,6 +154,7 @@ class PoliteClient:
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._cooldown_lock = asyncio.Lock()
         self._blocked_streak = 0
+        self._cooldown_spent = False  # one pause per block streak
         self._client: httpx.AsyncClient | None = None
 
     # ---------------------------------------------------------------- lifecycle
@@ -264,9 +265,11 @@ class PoliteClient:
                 )
                 await self._sleep(delay)
                 continue
-            self._blocked_streak = (
-                self._blocked_streak + 1 if response.status_code in BLOCK_STATUSES else 0
-            )
+            if response.status_code in BLOCK_STATUSES:
+                self._blocked_streak += 1
+            else:
+                self._blocked_streak = 0
+                self._cooldown_spent = False  # an answer that is not a block re-arms it
             if response.status_code in self.retry_statuses and not last:
                 delay = self.backoff_delay(
                     attempt, parse_retry_after(response.headers.get("retry-after"))
@@ -286,21 +289,23 @@ class PoliteClient:
         raise AssertionError("unreachable")  # loop always returns or raises
 
     async def _cooldown_if_blocked(self) -> None:
-        """Pause once after ``cooldown_after`` consecutive 403/429 answers.
+        """Pause once per streak of ``cooldown_after`` consecutive 403/429 answers.
 
         Concurrent callers queue on the lock, so one pause covers all of them.
         """
         if self.cooldown_after <= 0:
             return
         async with self._cooldown_lock:
-            if self._blocked_streak >= self.cooldown_after:
+            # ponytail: after the one pause a banned client still sends every remaining
+            # request; upgrade path is a circuit breaker that fails waiters unsent.
+            if self._blocked_streak >= self.cooldown_after and not self._cooldown_spent:
                 log.warning(
                     "polite_http: %d blocking answers in a row; pausing %.0fs",
                     self._blocked_streak,
                     self.cooldown_s,
                 )
                 await self._sleep(self.cooldown_s)
-                self._blocked_streak = 0  # only after the pause: a cancel keeps it for waiters
+                self._cooldown_spent = True  # only after the pause: a cancel keeps it for waiters
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         """``GET url`` through :meth:`request`."""

@@ -127,7 +127,7 @@ Decides: how the bytes leave the process.
 HTTP sources (`PoliteClient.request`):
 - one semaphore slot (default 2) held while an attempt is on the wire, during the first-attempt pause and during a cooldown, not during backoff sleeps (a retry re-queues for a slot);
 - one jittered pause (0.5-1.5 s; Kimovil 1.0-2.5 s) before the first attempt only;
-- after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client sleeps 60 s (`COOLDOWN_S`) before the next attempt; any other answer resets the count;
+- after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client sleeps 60 s (`COOLDOWN_S`) before the next attempt, once per block streak: later requests go out and fail as before until a non-block answer resets the count and re-arms the pause (a cancelled sleeper does not count as slept);
 - timeout 10 s (OLX 15 s, Kimovil 20 s); with `ImpersonateTransport` the proxy goes to curl_cffi, httpx's own proxy is not set;
 - headers: Chrome UA, `accept`, `accept-language: ru-RU`, per-call headers layered over them; Kaspi adds `x-requested-with`, `referer` (search page or product page), `x-ks-city`, city cookie; OLX adds none;
 - `ImpersonateTransport` drops `accept-encoding`/`host`/`connection`/`content-length`, sends via curl_cffi with `allow_redirects=False` (httpx follows redirects itself) and rebuilds an httpx response without `content-encoding`.
