@@ -56,11 +56,11 @@ Library-specific ceilings (arithmetic in python3, inputs assumed):
 HTTP ceiling = concurrency 2 / (1.0 s mean delay + 0.5 s latency) = 1.33 req/s
 OLX one 1000-result slice (20 pages @ 50)        = 15 s
 OLX search_all with 10 slices (200 pages)        = 150 s
-Kimovil lookup worst case (5 autocomplete + 1 page, 1.75 s delay + 0.5 s) = 13.5 s
+Kimovil lookup worst case (5 autocomplete + 1 page, 1.75 s delay + 0.5 s) = 13.5 s (+60 s once if 3 blocks in a row trigger the cooldown)
 OLX _offer_cache, 1000 listings x ~6 KB          = ~6 MB per search (assumed size)
 ```
 
-The shared 2 req/s-class ceiling is per `PoliteClient`; each city or region gets its own client (logic-map step 2), so N cities multiply concurrency and ban risk by N. Napkin says the compute side is irrelevant; the rate limit and the WAF are the capacity.
+The shared 2 req/s-class ceiling is per `PoliteClient`. OLX cities and regions share the default client's `PoliteClient` (logic-map step 2), so one limit covers them all; Kaspi still builds one client per extra city (`kaspi/source.py:168`), so N Kaspi cities multiply concurrency and ban risk by N. Napkin says the compute side is irrelevant; the rate limit and the WAF are the capacity.
 
 ## 3. API contract
 
@@ -107,8 +107,8 @@ x10 traffic (20k calls/day):
 - Next rung: consumer runs several processes with distinct proxies, results cached in the consumer's DB. Trigger: sustained 429/403 rate above ~5% of calls, or consumer run wall time over the schedule window.
 
 Failures:
-- Upstream takes 8 s: timeouts 10/15/20 s then 1 retry; the semaphore slot is held through the whole attempt and backoff (logic-map step 4), so 2 slow calls stall the client. Worst case per call ~2 x timeout + delay + backoff, about 50 s for Kimovil.
-- No circuit breaker: after a block, the next call tries again. A banned IP gets hammered at the full rate by a consumer loop.
+- Upstream takes 8 s: timeouts 10/15/20 s then 1 retry; the semaphore slot is held only while an attempt is on the wire (logic-map step 4), so a backoff pause no longer stalls the client; 2 hung calls still hold both slots for up to the timeout. Worst case per call ~2 x timeout + delay + backoff, about 50 s for Kimovil.
+- Cooldown, not a full circuit breaker: after 3 consecutive 403/429 answers the client sleeps 60 s before the next request, then tries again. A banned IP still gets one probe a minute from a consumer loop.
 - Retries: 1 retry, `Retry-After` clamped to 30 s, else 1 s x 2^n with 25% jitter. Sensible for a polite scraper.
 - Browser crash or challenge fail: teardown and one relaunch; navigation timeout (90 s) is not retried.
 - Ozon session expiry: raises `OzonSessionExpired`; recovery is manual (`bootstrap`, headed browser). An `.expired` copy exists, so it has already happened.
@@ -136,8 +136,8 @@ Next rung: consumer-side result cache plus proxy pool. Trigger: 403/429 above ~5
 
 - ✅ 2026-11-05 MEDIUM, `olx/source.py`: `_offer_cache` now an LRU capped at 5000 entries (~30 MB worst case); b677a7c.
 - ✅ 2026-11-05 MEDIUM, `kaspi/source.py`: `_facets` and the sku/city maps now LRU-capped; b677a7c.
-- MEDIUM, `src/market_sources/polite_http.py:229`: the semaphore is held across retry sleeps and timeouts; with `Retry-After` up to 30 s two blocked calls stall the whole client. No circuit breaker, so a banned IP keeps being hit. Add a cooldown after N consecutive 403/429.
-- MEDIUM, `src/market_sources/olx/source.py:174`: `search_all` fans out all pages in one gather per sweep; per-client semaphore bounds the rate, but per-city clients multiply concurrency. Skipped pages are logged per page and in one summary warning, but the result carries no `partial` flag (owner decision; see logic-map step 3).
+- ✅ 2026-12-10 MEDIUM, `src/market_sources/polite_http.py`: the slot is no longer held across retry sleeps; cooldown after 3 consecutive 403/429. Hung requests still hold a slot for the timeout.
+- MEDIUM, `src/market_sources/olx/source.py:174`: `search_all` fans out all pages in one gather per sweep; per-client semaphore bounds the rate, OLX cities now share one `PoliteClient` (2026-12-10); Kaspi per-city clients still multiply concurrency. Skipped pages are logged per page and in one summary warning, but the result carries no `partial` flag (owner decision; see logic-map step 3).
 - MEDIUM, `src/market_sources/playwright_session.py` (nav lock, idle timer): Ozon is serial and depends on a manual cookie bootstrap that has already expired once (`ozon_state.json.expired`); no alert, no automatic fallback. Not in logic-map as a scaling risk.
 - LOW, `src/market_sources/ozon/source.py:33`: 60 s page cache shared by `offers` and `specs`; a consumer calling them more than 60 s apart pays two navigations.
 - LOW, whole package: no timing or status metrics, so p95 and block rates cannot be measured; add one debug log per request with status and elapsed time.

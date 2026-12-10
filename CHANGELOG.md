@@ -5,9 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `PoliteClient` now pauses after repeated blocks, on by default for every user (Kaspi, OLX, Kimovil, direct): after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the next request waits 60 s (`COOLDOWN_S`). New optional args `cooldown_after` and `cooldown_s`; `cooldown_after=0` restores the old behaviour (no pause).
+- `PoliteClient`: the concurrency slot is held only while a request is on the wire (plus the first-attempt pace and a cooldown), not during retry backoff pauses. A retried request re-queues for a slot, so it can wait behind other requests.
+
 ### Fixed
 
-- `PoliteClient`: the concurrency slot is held only while a request is on the wire, not during retry pauses; after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client pauses 60 s (`COOLDOWN_S`) before the next request. New optional args `cooldown_after` (0 disables) and `cooldown_s`.
 - `OlxSource`: extra cities and regions share the default client's `PoliteClient`, so one concurrency limit covers all of them instead of one per city.
 
 ### Added

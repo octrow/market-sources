@@ -96,7 +96,7 @@ Branches:
 - known name or alias ("нур-султан" → Астана) → id from the 21-city table;
 - unknown name → `ValueError("unknown city ...")`.
 Same id as the default client's → the default client is reused; any other id → a client cached per city (sharing the default client's `PoliteClient`), closed by `aclose`.
-Extra clients copy `client.http.proxy` from the default client. When that is None (no proxy, or an injected client without `http`), they use the source's own `proxy` argument; if that is None too, Kaspi extra clients fall back to `$KASPI_PROXY` and OLX extra clients get no proxy.
+Kaspi extra clients copy `client.http.proxy` from the default client. When that is None (no proxy, or an injected client without `http`), they use the source's own `proxy` argument; if that is None too, they fall back to `$KASPI_PROXY`. OLX extra clients reuse the default client's `PoliteClient` and so its proxy; only when the default client is a stand-in without `http` do they get the source's `proxy` argument (none if unset). A source `proxy` that differs from the shared client's is ignored with one warning.
 Ozon: `city` is accepted and ignored.
 Fails: fail-closed with `ValueError` before any request.
 Module: `cities`, `kaspi/source`, `olx/source`
@@ -125,7 +125,7 @@ Module: `kaspi/client`, `kaspi/source`, `olx/client`, `olx/source`, `ozon/source
 
 Decides: how the bytes leave the process.
 HTTP sources (`PoliteClient.request`):
-- one semaphore slot (default 2) held only while an attempt is on the wire (and during the first-attempt pause), not during backoff sleeps;
+- one semaphore slot (default 2) held while an attempt is on the wire, during the first-attempt pause and during a cooldown, not during backoff sleeps (a retry re-queues for a slot);
 - one jittered pause (0.5-1.5 s; Kimovil 1.0-2.5 s) before the first attempt only;
 - after 3 consecutive 403/429 answers (`COOLDOWN_AFTER_BLOCKS`) the client sleeps 60 s (`COOLDOWN_S`) before the next attempt; any other answer resets the count;
 - timeout 10 s (OLX 15 s, Kimovil 20 s); with `ImpersonateTransport` the proxy goes to curl_cffi, httpx's own proxy is not set;

@@ -4,6 +4,7 @@
 
 ## Баги
 
+- [ ] MEDIUM: у `KaspiSource` каждый дополнительный город получает свой `PoliteClient`, N городов умножают конкурентность и риск бана на N (OLX уже делит один клиент) — `src/market_sources/kaspi/source.py:168`
 - [ ] MEDIUM (не подтверждён): Kaspi режет id карточки до ведущих цифр, варианты "16535441a" и "16535441b" делят один `product_id`; нужен живой запуск на fashion-запросе, потом ключ по полному id или `configSku` — [logic-map-fixes #10](docs/plans/2026-11-05-logic-map-fixes.md)
 - ✅ 2026-11-05 MEDIUM: `OlxSource._offer_cache` теперь LRU на 5000 записей (`src/market_sources/lru.py`), b677a7c
 - ✅ 2026-11-05 MEDIUM: `_facets` и карты sku/city в Kaspi ограничены LRU, b677a7c
