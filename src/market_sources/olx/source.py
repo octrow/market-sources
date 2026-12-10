@@ -65,6 +65,7 @@ class OlxSource:
         self._proxy = proxy
         self._offer_cache: LRUDict[str, dict[str, Any]] = LRUDict(OLX_OFFER_CACHE_SIZE)
         self._city_clients: dict[str, OlxClientLike] = {}
+        self._proxy_warned = False
 
     def _cache_offers(self, payload: dict) -> None:
         for offer in payload.get("data") or []:
@@ -259,18 +260,23 @@ class OlxSource:
             self._offer_cache[product_id] = offer
         return offer
 
-    def _extra_proxy(self) -> str | None:
-        """The proxy for extra clients: the default client's, else the one given to us."""
-        proxy = getattr(getattr(self._client, "http", None), "proxy", None)
-        return proxy if proxy is not None else self._proxy
+    def _extra_client(
+        self, *, city_id: str = DEFAULT_CITY_ID, region_id: str | None = None
+    ) -> OlxClientLike:
+        """An ``OlxClient`` for another city or region.
 
-    def _shared_http(self) -> PoliteClient | None:
-        """The default client's ``PoliteClient``, so all cities share one concurrency limit.
-
-        ``None`` (extra client builds its own) when the default client is a stand-in.
+        Shares the default client's ``PoliteClient`` (one concurrency limit); only a
+        stand-in default client gets a fresh one built with the source's proxy.
         """
         http = getattr(self._client, "http", None)
-        return http if isinstance(http, PoliteClient) else None
+        if not isinstance(http, PoliteClient):
+            return OlxClient(city_id, region_id=region_id, proxy=self._proxy)
+        if self._proxy is not None and self._proxy != http.proxy and not self._proxy_warned:
+            self._proxy_warned = True
+            logger.warning(
+                "OlxSource proxy differs from the shared client's; using the shared client"
+            )
+        return OlxClient(city_id, region_id=region_id, http=http)
 
     def _client_for_region(self, city: str | None) -> OlxClientLike:
         """A client for the region of ``city`` (default: the default client's city)."""
@@ -279,10 +285,7 @@ class OlxSource:
             return self._client_for_city(city)
         key = f"region:{region}"
         if key not in self._city_clients:
-            proxy = self._extra_proxy()
-            self._city_clients[key] = OlxClient(
-                region_id=region, proxy=proxy, http=self._shared_http()
-            )
+            self._city_clients[key] = self._extra_client(region_id=region)
         return self._city_clients[key]
 
     def _client_for_city(self, city: str | None) -> OlxClientLike:
@@ -291,10 +294,7 @@ class OlxSource:
         if city is None or city == self._client.city_id:
             return self._client
         if city not in self._city_clients:
-            proxy = self._extra_proxy()
-            self._city_clients[city] = OlxClient(
-                city_id=city, proxy=proxy, http=self._shared_http()
-            )
+            self._city_clients[city] = self._extra_client(city_id=city)
         return self._city_clients[city]
 
 

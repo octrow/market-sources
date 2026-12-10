@@ -434,3 +434,18 @@ async def test_cities_and_regions_share_one_polite_client():
     assert city.http is http
     assert region.http is http
     await source.aclose()
+
+
+def test_a_source_proxy_reaches_extra_clients_only_when_they_do_not_share(caplog):
+    http = PoliteClient(transport=ScriptedTransport(), proxy="http://shared:1")
+    source = OlxSource(client=OlxClient(http=http), proxy="http://mine:2")
+    with caplog.at_level("WARNING"):
+        source._client_for_city("Шымкент")
+        source._client_for_city("Караганда")
+    assert sum("shared client" in r.message for r in caplog.records) == 1
+
+    class Stub:
+        city_id = DEFAULT_CITY_ID
+
+    own = OlxSource(client=Stub(), proxy="http://mine:2")  # type: ignore[arg-type]
+    assert own._client_for_city("Шымкент").http.proxy == "http://mine:2"  # type: ignore[attr-defined]
