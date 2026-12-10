@@ -35,9 +35,12 @@ def _price(product: dict[str, Any]) -> float | None:
     """The price to pay, from the first size that has one; None when out of stock."""
     for size in product.get("sizes") or []:
         price = size.get("price") if isinstance(size, dict) else None
-        if isinstance(price, dict) and isinstance(price.get("product"), int | float):
-            if price["product"] > 0:
-                return price["product"] / 100
+        if (
+            isinstance(price, dict)
+            and isinstance(price.get("product"), int | float)
+            and price["product"] > 0
+        ):
+            return price["product"] / 100
     return None
 
 
