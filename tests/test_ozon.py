@@ -296,7 +296,7 @@ def test_the_base_url_comes_from_the_environment(monkeypatch):
 
 async def test_fetch_json_passes_the_challenge_then_decodes_the_body():
     page = FakePage(body=json.dumps({"widgetStates": {}}), title="Ozon — интернет-магазин")
-    ozon, factory = browser(page)
+    ozon, _ = browser(page)
     assert await ozon.fetch_json("/search/?text=x") == {"widgetStates": {}}
     assert page.waits == [CHALLENGE_WAIT_MS]  # the challenge got its dwell time
     assert page.gotos[0] == f"{BASE_URL}/"  # home first
