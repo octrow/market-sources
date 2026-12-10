@@ -242,11 +242,12 @@ class PoliteClient:
         client = self._ensure_client()
         for attempt in range(attempts):
             last = attempt + 1 >= attempts
-            await self._cooldown_if_blocked()
-            # The slot is held only while the request is on the wire, never during
-            # a backoff or cooldown pause. Pacing (first attempt only) keeps the slot.
+            # The slot is held while the request is on the wire (and during the
+            # first-attempt pace and a cooldown), never during a backoff pause. The
+            # cooldown check is inside the slot so a gathered burst sees the streak.
             try:
                 async with self._semaphore:
+                    await self._cooldown_if_blocked()
                     if attempt == 0:
                         await self.pace()
                     response = await client.request(method, url, headers=request_headers, **kwargs)
@@ -298,8 +299,8 @@ class PoliteClient:
                     self._blocked_streak,
                     self.cooldown_s,
                 )
-                self._blocked_streak = 0
                 await self._sleep(self.cooldown_s)
+                self._blocked_streak = 0  # only after the pause: a cancel keeps it for waiters
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         """``GET url`` through :meth:`request`."""

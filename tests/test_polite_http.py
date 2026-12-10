@@ -394,3 +394,59 @@ async def test_a_success_breaks_the_block_streak():
         except httpx.HTTPStatusError:
             pass
     assert sleep.calls == []
+
+
+async def test_a_gathered_burst_stops_at_the_cooldown_threshold():
+    n = polite_http.COOLDOWN_AFTER_BLOCKS
+    client, transport, _ = make_client(
+        [httpx.Response(403)],
+        max_concurrency=2,
+        max_retries=0,
+        min_delay_s=0.0,
+        max_delay_s=0.0,
+    )
+    seen_at_first_cooldown: list[int] = []
+
+    async def sleep(delay: float) -> None:
+        if delay == polite_http.COOLDOWN_S and not seen_at_first_cooldown:
+            seen_at_first_cooldown.append(len(transport.requests))
+        await asyncio.sleep(0)
+
+    client._sleep = sleep
+    await asyncio.gather(*(client.get(URL) for _ in range(6)), return_exceptions=True)
+    assert seen_at_first_cooldown
+    assert seen_at_first_cooldown[0] <= n + client.max_concurrency
+
+
+async def test_a_cancelled_cooldown_does_not_end_it_for_the_waiters():
+    client, transport, _ = make_client(max_concurrency=2, min_delay_s=0.0, max_delay_s=0.0)
+    client._blocked_streak = polite_http.COOLDOWN_AFTER_BLOCKS
+    sleeps: list[float] = []
+    first_sleep_started = asyncio.Event()
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) == 1:
+            first_sleep_started.set()
+            await asyncio.Event().wait()  # never returns: only a cancel ends it
+
+    client._sleep = sleep
+    task_a = asyncio.create_task(client.get(URL))
+    await first_sleep_started.wait()
+    task_b = asyncio.create_task(client.get(URL))
+    await asyncio.sleep(0)
+    assert transport.requests == []
+    task_a.cancel()
+    await task_b
+    assert sleeps == [polite_http.COOLDOWN_S, polite_http.COOLDOWN_S]
+    assert len(transport.requests) == 1
+
+
+async def test_cooldown_after_zero_never_pauses():
+    client, _, sleep = make_client(
+        [httpx.Response(403)], cooldown_after=0, max_retries=0, min_delay_s=0.0, max_delay_s=0.0
+    )
+    for _ in range(polite_http.COOLDOWN_AFTER_BLOCKS * 2):
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get(URL)
+    assert sleep.calls == []
