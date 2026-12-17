@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -389,10 +390,8 @@ async def test_a_success_breaks_the_block_streak():
     script += [httpx.Response(429)] * (n - 1) + [httpx.Response(200, json={})]
     client, _, sleep = make_client(script, max_retries=0, min_delay_s=0.0, max_delay_s=0.0)
     for _ in range(2 * n):
-        try:
+        with contextlib.suppress(httpx.HTTPStatusError):
             await client.get(URL)
-        except httpx.HTTPStatusError:
-            pass
     assert sleep.calls == []
 
 
