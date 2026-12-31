@@ -73,6 +73,14 @@ def test_a_price_param_whose_value_is_not_a_dict_is_ignored():
     assert product.price is None
 
 
+def test_a_fractional_price_keeps_its_fraction():
+    params = [{"key": "price", "value": {"value": 1500.75}}]
+    [product] = parse_search({"data": [listing(params=params)]})
+    assert product.price == 1500.75
+    [offer] = parse_offer(listing(params=params))
+    assert offer.price == 1500.75
+
+
 def test_all_image_urls_preserved():
     [product] = parse_search(
         {

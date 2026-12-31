@@ -25,12 +25,12 @@ def _param(offer: dict, key: str) -> dict[str, Any] | None:
     return None
 
 
-def _price(offer: dict) -> int | None:
+def _price(offer: dict) -> float | None:
     price = _param(offer, "price")
     if not price:
         return None
     raw = price.get("value")
-    return int(raw) if isinstance(raw, (int, float)) else None
+    return float(raw) if isinstance(raw, (int, float)) else None
 
 
 def _images(offer: dict) -> list[str]:
